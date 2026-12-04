@@ -796,7 +796,18 @@ test("pool: a stalled checkout holds coordination, not an app-pool connection (#
   });
 
   try {
-    await started;
+    // Race the provider gate against the route settling. If startCheckout returns
+    // before it reaches Stripe (a pre-lock DB failure, customers.create throwing, an
+    // early 503/401), `started` never resolves: a bare `await started` then left no
+    // assertion and skipped this `finally`, so the bounded teardown never ran (#199).
+    const stalled = await within(
+      Promise.race([
+        started.then(() => "stalled" as const),
+        checkout.then(() => "settled" as const, () => "settled" as const),
+      ]),
+      5_000,
+    );
+    assert.equal(stalled, "stalled", "the checkout reached the provider before settling");
     assert.equal(lockCalls, 1, "the shipped route used the injected lifecycle lock");
     // Prove the route really used the injected database. Without this, ignoring
     // `deps.db` would silently leave testAppPool empty and the unique name
